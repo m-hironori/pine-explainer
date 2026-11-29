@@ -11,6 +11,10 @@ from pine.explainer.lime_explainer import (
     make_explanation_without_separate_lr as lime_make_explanation_without_separate_lr,
 )
 from pine.explainer.lime_explainer import make_explanation as lime_make_explanation
+from pine.explainer.shap_explainer import (
+    make_explanation_without_separate_lr as shap_make_explanation_without_separate_lr,
+)
+from pine.explainer.shap_explainer import make_explanation as shap_make_explanation
 from pine.explainer.token_pair_metrics import (
     calculate_cosine_similarities_with_mean_pooling,
     determine_word_relationship,
@@ -35,6 +39,78 @@ class RuntimeProfile:
         if not lst:
             return default
         return lst[-1]
+
+
+EXPLAINERS = ("lime", "shap")
+
+
+def _check_explainer(explainer: str) -> None:
+    if explainer not in EXPLAINERS:
+        raise ValueError(f"Invalid explainer: {explainer} (must be one of {EXPLAINERS})")
+
+
+def compute_token_attributions(
+    entity_pair: EntityPair,
+    score_fn: Callable,
+    explainer: str,
+    kernel: Callable,
+    n_sample: int,
+    random_state: int,
+    fit_intercept: bool,
+    batch_size: int = 512,
+) -> LimeResult:
+    """トークン単位の attribution score を LIME または SHAP で計算する。"""
+    _check_explainer(explainer)
+    if explainer == "lime":
+        return LimeResult(
+            *lime_make_explanation(
+                entity_pair,
+                score_fn,
+                kernel=kernel,
+                n_sample=n_sample,
+                random_state=random_state,
+                fit_intercept=fit_intercept,
+            )
+        )
+    return LimeResult(
+        *shap_make_explanation(
+            entity_pair,
+            score_fn,
+            n_sample=n_sample,
+            random_state=random_state,
+            batch_size=batch_size,
+            # STEP1 では特徴選択を行わない（LIME 側の feature_selection="none" と揃える）
+            l1_reg=False,
+        )
+    )
+
+
+def compute_pair_attributions(
+    entity_pair_merged: EntityPair,
+    score_fn: Callable,
+    explainer: str,
+    fit_intercept: bool,
+    random_state: int = 0,
+    batch_size: int = 512,
+) -> LimeResultPair:
+    """マージ済みセグメント(トークンペア)単位の attribution score を LIME または SHAP で計算する。"""
+    _check_explainer(explainer)
+    if explainer == "lime":
+        return LimeResultPair(
+            *lime_make_explanation_without_separate_lr(
+                entity_pair_merged, score_fn, fit_intercept=fit_intercept
+            )
+        )
+    return LimeResultPair(
+        *shap_make_explanation_without_separate_lr(
+            entity_pair_merged,
+            score_fn,
+            random_state=random_state,
+            batch_size=batch_size,
+            # STEP2 でも特徴選択を行わない（LIME 側の feature_selection="none" と揃える）
+            l1_reg=False,
+        )
+    )
 
 
 @dataclass
@@ -127,6 +203,7 @@ def extract_correlated_token_pairs(
     fit_intercept: bool,
     batch_size: int = 512,
     profile: Optional[RuntimeProfile] = None,
+    explainer: str = "lime",
 ) -> List[PairSegment]:
     """対応したセグメントのリストを作成。score順に返す。"""
     if profile is None:
@@ -140,16 +217,16 @@ def extract_correlated_token_pairs(
 
     pair_segment_list_cand: List[PairSegment] = []
 
-    with timer("step1_lime_token"):
-        lime_result_org = LimeResult(
-            *lime_make_explanation(
-                entity_pair,
-                score_fn,
-                kernel=kernel,
-                n_sample=n_sample,
-                random_state=random_state,
-                fit_intercept=fit_intercept,
-            )
+    with timer(f"step1_{explainer}_token"):
+        lime_result_org = compute_token_attributions(
+            entity_pair,
+            score_fn,
+            explainer,
+            kernel=kernel,
+            n_sample=n_sample,
+            random_state=random_state,
+            fit_intercept=fit_intercept,
+            batch_size=batch_size,
         )
     token_l_attr_score = {
         attr.index: attr.score for attr in lime_result_org.attributions_l
@@ -268,6 +345,7 @@ def extract_correlated_token_pair_cossim(
     fit_intercept: bool,
     batch_size: int = 512,
     profile: Optional[RuntimeProfile] = None,
+    explainer: str = "lime",
 ) -> List[PairSegment]:
     """対応したセグメントのリストを作成。score順に返す。"""
     if profile is None:
@@ -382,6 +460,7 @@ def extract_correlated_token_pairs_lime_pair(
     fit_intercept: bool,
     batch_size: int = 512,
     profile: Optional[RuntimeProfile] = None,
+    explainer: str = "lime",
 ) -> List[PairSegment]:
     """対応したセグメントのリストを作成。score順に返す。"""
     if profile is None:
@@ -395,16 +474,16 @@ def extract_correlated_token_pairs_lime_pair(
 
     pair_segment_list_cand: List[PairSegment] = []
 
-    with timer("step1_lime_token"):
-        lime_result_org = LimeResult(
-            *lime_make_explanation(
-                entity_pair,
-                score_fn,
-                kernel=kernel,
-                n_sample=n_sample,
-                random_state=random_state,
-                fit_intercept=fit_intercept,
-            )
+    with timer(f"step1_{explainer}_token"):
+        lime_result_org = compute_token_attributions(
+            entity_pair,
+            score_fn,
+            explainer,
+            kernel=kernel,
+            n_sample=n_sample,
+            random_state=random_state,
+            fit_intercept=fit_intercept,
+            batch_size=batch_size,
         )
         token_l_attr_score = {
             attr.index: attr.score for attr in lime_result_org.attributions_l
@@ -467,6 +546,7 @@ def extract_correlated_token_pairs_lime_rank(
     fit_intercept: bool,
     batch_size: int = 512,
     profile: Optional[RuntimeProfile] = None,
+    explainer: str = "lime",
 ) -> List[PairSegment]:
     """対応したセグメントのリストを作成。score順に返す。"""
     if profile is None:
@@ -480,16 +560,16 @@ def extract_correlated_token_pairs_lime_rank(
 
     pair_segment_list_cand: List[PairSegment] = []
 
-    with timer("step1_lime_token"):
-        lime_result_org = LimeResult(
-            *lime_make_explanation(
-                entity_pair,
-                score_fn,
-                kernel=kernel,
-                n_sample=n_sample,
-                random_state=random_state,
-                fit_intercept=fit_intercept,
-            )
+    with timer(f"step1_{explainer}_token"):
+        lime_result_org = compute_token_attributions(
+            entity_pair,
+            score_fn,
+            explainer,
+            kernel=kernel,
+            n_sample=n_sample,
+            random_state=random_state,
+            fit_intercept=fit_intercept,
+            batch_size=batch_size,
         )
         token_l_attr_score = {
             attr.index: attr.score for attr in lime_result_org.attributions_l
@@ -571,8 +651,15 @@ def make_explanation(
     batch_size: int = 512,
     method: str = "default",
     profile: Optional[RuntimeProfile] = None,
+    explainer: str = "lime",
 ) -> Tuple[LimeResultPair, EntityPair]:
-    """Explain the prediction of the model using PINE."""
+    """Explain the prediction of the model using PINE.
+
+    Args:
+        explainer: attribution score の計算手法。"lime" または "shap"。
+            STEP1(トークン単位)と STEP2(トークンペア単位)の両方で使用する。
+    """
+    _check_explainer(explainer)
     if profile is None:
         @contextmanager
         def _noop(_):
@@ -604,6 +691,7 @@ def make_explanation(
                 fit_intercept=fit_intercept,
                 batch_size=batch_size,
                 profile=profile,
+                explainer=explainer,
             )
         merge_segments: List[MergedSegment] = []
         for pair_seg in pair_segments:
@@ -622,11 +710,14 @@ def make_explanation(
             return LimeResultPair([], match_score, None, None, None), entity_pair_merged
 
         with timer("step2_total"):
-            # STEP2: Calculating Attribution Scores via LIME
-            lime_result_pair = LimeResultPair(
-                *lime_make_explanation_without_separate_lr(
-                    entity_pair_merged, score_fn, fit_intercept=fit_intercept
-                )
+            # STEP2: Calculating Attribution Scores via LIME or SHAP
+            lime_result_pair = compute_pair_attributions(
+                entity_pair_merged,
+                score_fn,
+                explainer,
+                fit_intercept=fit_intercept,
+                random_state=random_state,
+                batch_size=batch_size,
             )
             lime_result_pair.attributions = sorted(
                 lime_result_pair.attributions, key=lambda x: abs(x.score), reverse=True
