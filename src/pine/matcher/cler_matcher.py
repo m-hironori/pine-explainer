@@ -70,6 +70,12 @@ def load_cler_matcher_model(dataset_name, model_root_dir):
 
     # 学習済み重みのロード
     state_dict = torch.load(model_path, map_location=device)
+
+    # 現在のモデルでは保存対象外になっているバッファだけを除外する。
+    key = "bert.embeddings.position_ids"
+    if key not in model.state_dict():
+        state_dict.pop(key, None)
+
     model.load_state_dict(state_dict)
 
     # 推論用の設定(cuda なら fp16 にする)

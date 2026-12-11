@@ -94,17 +94,18 @@ def load_magellan_model_predict_func(
         pathlib.Path(model_root_dir) / "magellan" / dataset_name / "model.pickle"
     ).open("rb") as f:
         matcher: MagellanMatcher = pickle.load(f)
-    return matcher.predict_proba
+
+    _predict_proba = matcher.predict_proba
+
+    def predict_proba(*args, **kwargs):
+        with _suppress_cloudpickle_module_scan_warnings():
+            return _predict_proba(*args, **kwargs)
+
+    return predict_proba
 
 
 def make_magellan_matcher_func(dataset_name: str, model_root_dir: str):
     predict_proba_func = load_magellan_model_predict_func(dataset_name, model_root_dir)
-    base_proba_fn = _make_proba_fn(predict_proba_func)
-
-    def proba_fn(entity_pairs, expand_axis=True):
-        with _suppress_cloudpickle_module_scan_warnings():
-            return base_proba_fn(entity_pairs, expand_axis)
-
-    return proba_fn
+    return _make_proba_fn(predict_proba_func)
 
 
